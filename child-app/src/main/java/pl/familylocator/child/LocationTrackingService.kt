@@ -45,6 +45,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import pl.familylocator.shared.FirebaseRepository
+import pl.familylocator.shared.settings
 import java.util.UUID
 
 class LocationTrackingService : Service() {
