@@ -219,6 +219,29 @@ class FirebaseRepository(
             .await()
     }
 
+    /**
+     * Parent-only: writes the battery/accuracy slider choice to the family
+     * document. Allowed directly by firestore.rules (isParent), no Cloud
+     * Function needed. The child app picks this up via its own listener.
+     */
+    suspend fun setLocationProfile(familyId: String, profile: LocationProfile) {
+        firestore.collection("families").document(familyId)
+            .set(
+                mapOf(
+                    LocationProfile.FIELD to profile.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            )
+            .await()
+    }
+
+    fun observeLocationProfile(familyId: String, onChange: (LocationProfile) -> Unit): ListenerRegistration =
+        firestore.collection("families").document(familyId)
+            .addSnapshotListener { snapshot, _ ->
+                onChange(LocationProfile.fromFirestoreValue(snapshot?.getString(LocationProfile.FIELD)))
+            }
+
     suspend fun parentPhone(): String? {
         val familyId = currentFamilyId() ?: return null
         return firestore.collection("families").document(familyId).get().await()

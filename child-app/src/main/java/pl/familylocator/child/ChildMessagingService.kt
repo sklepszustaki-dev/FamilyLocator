@@ -69,7 +69,21 @@ class ChildMessagingService : FirebaseMessagingService() {
             return
         }
         if (command == "AUDIO_MONITOR_STOP") {
-            stopService(android.content.Intent(this, AudioMonitorService::class.java))
+            // Must go through ACTION_STOP -> stopSession(), not a bare
+            // stopService(). A raw stopService() forces an immediate
+            // onDestroy(), which closes the WebRTC peer and disposes the
+            // audio track/source synchronously with no delay. That is
+            // exactly the race the staged teardown in stopSession() exists
+            // to avoid (native AudioRecord/WebRTC crashes on some OEMs,
+            // see CLEANUP_DELAY_MILLIS/SESSION_PEER_CLOSE_DELAY_MILLIS).
+            // Going through onStartCommand's ACTION_STOP keeps that safe,
+            // staged cleanup so the service remains healthy for the next
+            // parent request.
+            ContextCompat.startForegroundService(
+                this,
+                android.content.Intent(this, AudioMonitorService::class.java)
+                    .setAction(AudioMonitorService.ACTION_STOP)
+            )
             return
         }
         if (command != "CALL_PARENT") return

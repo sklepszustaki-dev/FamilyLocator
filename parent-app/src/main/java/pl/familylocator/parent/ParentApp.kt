@@ -22,6 +22,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -80,6 +81,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Point
+import kotlin.math.roundToInt
 import java.text.SimpleDateFormat
 import java.util.Locale
 import pl.familylocator.shared.ChildAccount
@@ -267,7 +269,9 @@ fun ParentApp(viewModel: ParentViewModel = viewModel()) {
                         onStopMonitor = ::stopMonitor,
                         onOpenPlaces = { tab = Tab.PLACES },
                         onCreatePairingCode = viewModel::createPairingCode,
-                        pairingCode = state.pairingCode
+                        pairingCode = state.pairingCode,
+                        locationProfile = state.locationProfile,
+                        onLocationProfileChange = viewModel::setLocationProfile
                     )
                 }
             }
@@ -648,7 +652,9 @@ private fun SettingsScreen(
     onStopMonitor: () -> Unit,
     onOpenPlaces: () -> Unit,
     onCreatePairingCode: () -> Unit,
-    pairingCode: String?
+    pairingCode: String?,
+    locationProfile: pl.familylocator.shared.LocationProfile,
+    onLocationProfileChange: (pl.familylocator.shared.LocationProfile) -> Unit
 ) {
     val context = LocalContext.current
     val preferences = remember { context.getSharedPreferences("parent_settings", android.content.Context.MODE_PRIVATE) }
@@ -756,6 +762,49 @@ private fun SettingsScreen(
                     color = Color(0xFF555555)
                 )
                 SettingsRow("♙", Color(0xFF96999B), "Moje konto", subtitle = "Konto rodzica", onClick = { })
+
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = Color.White,
+                    shape = RoundedCornerShape(24.dp),
+                    tonalElevation = 1.dp
+                ) {
+                    Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
+                        Text("Śledzenie lokalizacji", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Rzadsze sprawdzanie pozycji oszczędza baterię i transfer danych " +
+                                "na telefonie dziecka. Zmiana działa od razu, bez potrzeby aktualizacji aplikacji.",
+                            color = Color(0xFF6B6B6B),
+                            modifier = Modifier.padding(top = 2.dp, bottom = 10.dp)
+                        )
+                        var sliderPosition by remember(locationProfile) {
+                            mutableStateOf(locationProfile.level.toFloat())
+                        }
+                        Slider(
+                            value = sliderPosition,
+                            onValueChange = { sliderPosition = it },
+                            onValueChangeFinished = {
+                                onLocationProfileChange(
+                                    pl.familylocator.shared.LocationProfile.fromLevel(sliderPosition.roundToInt())
+                                )
+                            },
+                            valueRange = 0f..2f,
+                            steps = 1
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Oszczędzanie baterii", style = MaterialTheme.typography.bodySmall, color = Color(0xFF747474))
+                            Text("Dokładność", style = MaterialTheme.typography.bodySmall, color = Color(0xFF747474))
+                        }
+                        Text(
+                            "Wybrano: ${pl.familylocator.shared.LocationProfile.fromLevel(sliderPosition.roundToInt()).label}",
+                            modifier = Modifier.padding(top = 6.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF444444)
+                        )
+                    }
+                }
+
                 Row(
                     Modifier
                         .fillMaxWidth()

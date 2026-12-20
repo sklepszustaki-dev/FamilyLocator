@@ -44,9 +44,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
-import com.google.firebase.Timestamp
 import pl.familylocator.shared.FirebaseRepository
-import pl.familylocator.shared.LocationPoint
 import java.util.UUID
 
 class LocationTrackingService : Service() {
@@ -69,6 +67,13 @@ class LocationTrackingService : Service() {
     private var lastFreshLocationRequestAtMillis = 0L
     private var appVisible = false
     private var remoteBurst = false
+    // Parent-controlled battery/accuracy trade-off (see parent app settings
+    // slider). Defaults to BALANCED until the family document's value is
+    // read, either from the Firestore listener below or from the last
+    // cached value stored on this device.
+    private var profileSettings: pl.familylocator.shared.LocationProfileSettings =
+        pl.familylocator.shared.LocationProfile.BALANCED.settings()
+    private var locationProfileListener: ListenerRegistration? = null
     private var audioRequestListener: ListenerRegistration? = null
     private var audioListenerSetupInProgress = false
     private var audioListenerRetryAttempts = 0
@@ -179,32 +184,13 @@ class LocationTrackingService : Service() {
             )
             lastPersistedLocation = Location(location)
             lastPersistedAtMillis = recordedAt
-            if (nowMoving || moving || isHighFrequencyActive()) {
-                CoroutineScope(Dispatchers.IO).launch {
-                    val uploaded = runCatching {
-                        val repository = FirebaseRepository()
-                        val familyId = repository.currentFamilyId() ?: return@runCatching false
-                        repository.writeLocation(
-                            familyId,
-                            LocationPoint.map(
-                                latitude = location.latitude,
-                                longitude = location.longitude,
-                                accuracy = location.accuracy.toDouble(),
-                                speed = location.speed.toDouble(),
-                                battery = batteryPercent(),
-                                moving = moving,
-                                tripId = tripId,
-                                recordedAt = Timestamp(recordedAt / 1000, 0)
-                            )
-                        )
-                        true
-                    }.getOrDefault(false)
-                    if (uploaded) offlineStore.delete(pendingId)
-                    LocationSyncWorker.enqueue(this@LocationTrackingService)
-                }
-            } else {
-                LocationSyncWorker.enqueue(this@LocationTrackingService)
-            }
+            // A GPS tracker reference device never opens a network write per
+            // fix: it stores locally and uploads in batches. Writing one
+            // Firestore document per point (every 2-3s while moving) was the
+            // main source of extra data usage and battery drain from radio
+            // wakeups. Every point now only goes to the local offline store;
+            // LocationSyncWorker drains it in batches of up to 100.
+            LocationSyncWorker.enqueue(this@LocationTrackingService)
             updateNotification()
     }
 
@@ -222,6 +208,13 @@ class LocationTrackingService : Service() {
         sensorManager = getSystemService(SENSOR_SERVICE) as? SensorManager
         significantMotionSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)
         createNotificationChannel()
+        // Apply the last known profile immediately (no network round-trip),
+        // then refresh it from Firestore so a parent change takes effect
+        // without the child needing to reopen the app.
+        val cachedLevel = getSharedPreferences(CHILD_RUNTIME_PREFS, MODE_PRIVATE)
+            .getInt(LOCATION_PROFILE_LEVEL_KEY, pl.familylocator.shared.LocationProfile.DEFAULT_LEVEL)
+        profileSettings = pl.familylocator.shared.LocationProfile.fromLevel(cachedLevel).settings()
+        startLocationProfileListener()
         val foregroundStarted = runCatching {
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
                 startForeground(
@@ -394,6 +387,55 @@ class LocationTrackingService : Service() {
         }
     }
 
+    /**
+     * Watches `families/{familyId}.locationProfile`, set from the slider in
+     * the parent app's settings screen. Applying it live (instead of only on
+     * next app start) is what makes the slider actually useful.
+     */
+    private fun startLocationProfileListener() {
+        if (locationProfileListener != null) return
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching {
+                val repository = FirebaseRepository()
+                repository.ensureSignedIn()
+                val familyId = repository.currentFamilyId()
+                    ?: getSharedPreferences(CHILD_RUNTIME_PREFS, MODE_PRIVATE)
+                        .getString(FAMILY_ID_KEY, null)
+                    ?: error("Brak rodziny dla profilu lokalizacji")
+                withContext(Dispatchers.Main) {
+                    if (locationProfileListener != null) return@withContext
+                    locationProfileListener = FirebaseFirestore.getInstance()
+                        .collection("families").document(familyId)
+                        .addSnapshotListener { snapshot, error ->
+                            if (error != null) {
+                                Log.w(TAG, "LOCATION_PROFILE_LISTEN_FAILED", error)
+                                return@addSnapshotListener
+                            }
+                            val value = snapshot?.getString(pl.familylocator.shared.LocationProfile.FIELD)
+                            applyLocationProfile(pl.familylocator.shared.LocationProfile.fromFirestoreValue(value))
+                        }
+                }
+            }.onFailure {
+                Log.w(TAG, "LOCATION_PROFILE_LISTEN_SETUP_FAILED", it)
+            }
+        }
+    }
+
+    private fun applyLocationProfile(profile: pl.familylocator.shared.LocationProfile) {
+        val newSettings = profile.settings()
+        if (newSettings == profileSettings) return
+        profileSettings = newSettings
+        getSharedPreferences(CHILD_RUNTIME_PREFS, MODE_PRIVATE).edit()
+            .putInt(LOCATION_PROFILE_LEVEL_KEY, profile.level)
+            .commit()
+        Log.i(
+            TAG,
+            "LOCATION_PROFILE_APPLIED profile=$profile intervalMs=${newSettings.movingIntervalMillis} " +
+                "minDistanceM=${newSettings.movingMinDistanceMeters} highAccuracy=${newSettings.highAccuracyWhileMoving}"
+        )
+        if (::locationClient.isInitialized) requestLocationUpdates(force = true)
+    }
+
     private fun scheduleAudioRequestListenerRetry(reason: String) {
         if (audioRequestListener != null) return
         val delay = (AUDIO_LISTENER_RETRY_BASE_MILLIS shl
@@ -448,27 +490,34 @@ class LocationTrackingService : Service() {
         }
 
         val highFrequency = isHighFrequencyActive() || moving
-        val interval = if (highFrequency) MOVING_INTERVAL_MILLIS else IDLE_INTERVAL_MILLIS
+        val interval = if (highFrequency) profileSettings.movingIntervalMillis else IDLE_INTERVAL_MILLIS
         if (!force && interval == activeIntervalMillis) return
         activeIntervalMillis = interval
+        // A live-view request (app open / parent-requested burst) always
+        // wants the best fix available; ordinary background movement
+        // respects the parent's battery/accuracy slider.
+        val useHighAccuracy = isHighFrequencyActive() ||
+            (moving && profileSettings.highAccuracyWhileMoving)
 
         Log.i(
             TAG,
             "LOCATION_PROFILE highFrequency=$highFrequency moving=$moving " +
                 "sensorActive=$motionActivityActive appVisible=$appVisible " +
-                "remoteBurst=$remoteBurst intervalMs=$interval"
+                "remoteBurst=$remoteBurst intervalMs=$interval highAccuracy=$useHighAccuracy"
         )
 
         locationClient.removeLocationUpdates(callback)
         val request = LocationRequest.Builder(
-            if (highFrequency) Priority.PRIORITY_HIGH_ACCURACY else Priority.PRIORITY_BALANCED_POWER_ACCURACY,
+            if (useHighAccuracy) Priority.PRIORITY_HIGH_ACCURACY else Priority.PRIORITY_BALANCED_POWER_ACCURACY,
             interval
         )
             .setMinUpdateIntervalMillis(
-                if (highFrequency) MIN_MOVING_INTERVAL_MILLIS else MIN_IDLE_INTERVAL_MILLIS
+                if (highFrequency) profileSettings.minMovingIntervalMillis else MIN_IDLE_INTERVAL_MILLIS
             )
             .setMaxUpdateDelayMillis(interval)
-            .setMinUpdateDistanceMeters(if (isHighFrequencyActive()) 0f else if (moving) 5f else IDLE_MIN_DISTANCE_METERS)
+            .setMinUpdateDistanceMeters(
+                if (isHighFrequencyActive()) 0f else if (moving) profileSettings.movingMinDistanceMeters else IDLE_MIN_DISTANCE_METERS
+            )
             .build()
 
         locationClient.requestLocationUpdates(request, callback, mainLooper)
@@ -624,6 +673,8 @@ class LocationTrackingService : Service() {
         significantMotionSensor = null
         audioRequestListener?.remove()
         audioRequestListener = null
+        locationProfileListener?.remove()
+        locationProfileListener = null
         mainHandler.removeCallbacks(audioListenerRetry)
         audioListenerSetupInProgress = false
         if (::offlineStore.isInitialized) {
@@ -675,8 +726,6 @@ class LocationTrackingService : Service() {
 
         private const val CHANNEL_ID = "location_tracking"
         private const val NOTIFICATION_ID = 1001
-        private const val MOVING_INTERVAL_MILLIS = 3_000L
-        private const val MIN_MOVING_INTERVAL_MILLIS = 2_000L
         private const val VISIBLE_POLL_MILLIS = 3_000L
         private const val DEFAULT_BURST_DURATION_MILLIS = 40_000L
         private const val IDLE_INTERVAL_MILLIS = 3 * 60_000L
@@ -698,6 +747,7 @@ class LocationTrackingService : Service() {
         private const val SENSOR_REREGISTER_DELAY_MILLIS = 1_000L
         private const val CHILD_RUNTIME_PREFS = "child_runtime"
         private const val FAMILY_ID_KEY = "familyId"
+        private const val LOCATION_PROFILE_LEVEL_KEY = "locationProfileLevel"
         private const val AUDIO_LISTENER_RETRY_BASE_MILLIS = 5_000L
         private const val AUDIO_LISTENER_RETRY_MAX_MILLIS = 60_000L
     }

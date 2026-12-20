@@ -13,6 +13,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import pl.familylocator.shared.ChildAccount
 import pl.familylocator.shared.FirebaseRepository
 import pl.familylocator.shared.LocationPoint
+import pl.familylocator.shared.LocationProfile
 import pl.familylocator.shared.PlaceFlag
 import pl.familylocator.shared.SafetyEvent
 
@@ -26,6 +27,7 @@ data class ParentUiState(
     val history: List<LocationPoint> = emptyList(),
     val flags: List<PlaceFlag> = emptyList(),
     val safetyEvents: List<SafetyEvent> = emptyList(),
+    val locationProfile: LocationProfile = LocationProfile.BALANCED,
     val error: String? = null
 )
 
@@ -246,6 +248,19 @@ class ParentViewModel(
         listeners += repository.observeSafetyEvents(familyId) {
             _state.value = _state.value.copy(safetyEvents = it)
         }
+        listeners += repository.observeLocationProfile(familyId) {
+            _state.value = _state.value.copy(locationProfile = it)
+        }
+    }
+
+    /** Called from the battery/accuracy slider in the parent settings screen. */
+    fun setLocationProfile(profile: LocationProfile) = viewModelScope.launch {
+        val familyId = _state.value.familyId ?: return@launch
+        // Reflect the choice immediately; the Firestore listener above will
+        // confirm it once the write round-trips.
+        _state.value = _state.value.copy(locationProfile = profile)
+        runCatching { repository.setLocationProfile(familyId, profile) }
+            .onFailure { Log.w("ParentViewModel", "Nie udało się zmienić profilu lokalizacji", it) }
     }
 
     private fun attachLocation(familyId: String, childUid: String?) {

@@ -30,6 +30,9 @@ service cloud.firestore {
       allow update: if isChild(familyId)
         && request.resource.data.diff(resource.data).affectedKeys()
           .hasOnly(["latestLocation", "updatedAt"]);
+      allow update: if isParent(familyId)
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(["locationProfile", "updatedAt"]);
 
       match /locations/{locationId} {
         allow read: if belongsTo(familyId);
