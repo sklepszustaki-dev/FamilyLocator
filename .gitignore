@@ -12,6 +12,7 @@ offline_debug.db
 *.png
 *.jpg
 *.log
+*.checkpoint-*
 functions/node_modules/
 functions/lib/
 
