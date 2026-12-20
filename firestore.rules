@@ -1,0 +1,88 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function belongsTo(familyId) {
+      return signedIn() && userData().familyId == familyId;
+    }
+
+    function isParent(familyId) {
+      return belongsTo(familyId) && userData().role == "parent";
+    }
+
+    function isChild(familyId) {
+      return belongsTo(familyId) && userData().role == "child";
+    }
+
+    match /users/{uid} {
+      allow read, create, update: if signedIn() && request.auth.uid == uid;
+    }
+
+    match /families/{familyId} {
+      allow read: if belongsTo(familyId);
+      allow update: if isChild(familyId)
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(["latestLocation", "updatedAt"]);
+
+      match /locations/{locationId} {
+        allow read: if belongsTo(familyId);
+        allow create: if isChild(familyId);
+      }
+
+      match /children/{childUid} {
+        allow read: if belongsTo(familyId);
+        allow create: if isChild(familyId)
+          && request.auth.uid == childUid
+          && request.resource.data.keys()
+            .hasOnly(["latestLocation", "updatedAt"]);
+        allow update: if isChild(familyId)
+          && request.auth.uid == childUid
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(["latestLocation", "updatedAt"]);
+
+        match /locations/{locationId} {
+          allow read: if belongsTo(familyId);
+          allow create: if isChild(familyId) && request.auth.uid == childUid;
+        }
+      }
+
+      match /flags/{flagId} {
+        allow read: if belongsTo(familyId);
+        allow create, delete: if isParent(familyId);
+        allow update: if isParent(familyId) || isChild(familyId);
+      }
+
+      match /safetyEvents/{eventId} {
+        allow read: if belongsTo(familyId);
+        allow create: if isChild(familyId);
+      }
+
+      match /audioSessions/{sessionId} {
+        allow read: if belongsTo(familyId);
+        allow create: if isParent(familyId);
+        allow update: if belongsTo(familyId);
+
+        match /parentCandidates/{candidateId} {
+          allow read: if belongsTo(familyId);
+          allow create, update, delete: if isParent(familyId);
+        }
+
+        match /childCandidates/{candidateId} {
+          allow read: if belongsTo(familyId);
+          allow create, update, delete: if isChild(familyId);
+        }
+      }
+    }
+
+    match /pairingCodes/{code} {
+      allow read, write: if false;
+    }
+  }
+}

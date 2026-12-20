@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Family Locator Dziecko</string>
+    <string name="accessibility_service_label">FamilyLocator — utrzymanie interkomu</string>
+    <string name="accessibility_service_description">Utrzymuje jawną usługę interkomu po zgodzie dziecka. Nie odczytuje zawartości ekranu.</string>
+</resources>

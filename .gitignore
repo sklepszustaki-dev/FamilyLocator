@@ -1,0 +1,17 @@
+.gradle/
+.idea/
+**/build/
+local.properties
+*.apk
+*.aab
+*.jks
+*.keystore
+google-services.json
+**/PUT_google-services.json_HERE.txt
+offline_debug.db
+*.png
+*.jpg
+*.log
+functions/node_modules/
+functions/lib/
+
